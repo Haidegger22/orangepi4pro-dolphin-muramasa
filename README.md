@@ -24,18 +24,21 @@
 - дважды повис весь рабочий стол. В журнале ядра:
 
 ```
-Recovery 1: PID = 19452 / Emuthread - Sta, frame = 1096, Guilty Lockup
-BIF0 - FAULT
-PVR DBG: START (High)
+08.12 00:29  Recovery 1: PID = 16191 / Emuthread - Sta, frame = 1307, Guilty Lockup
+08.12 00:59  Recovery 1: PID = 19452 / Emuthread - Sta, frame = 1096, Guilty Lockup
+              BIF0 - FAULT
+              PVR DBG: START (High) … RGX Firmware CCB … RGX Errors: WGP:0, TRP:0
 ```
 
-GPU записал в невыделенную память, драйвер PowerVR встал вместе с Xorg. Виновник — поток эмуляции Dolphin (`Emuthread`), то есть именно GFX-нагрузка от хаков.
+`BIF0 - FAULT` — ошибка доступа на стороне GPU; трактуем её как сбой адресации в контексте Dolphin. После этого драйвер PowerVR встал вместе с Xorg. Виновник в обоих случаях — поток эмуляции (`Emuthread`).
+
+Важно: строк `RGXPollForGPCommandCompletion timeout` и `forced idle` в нашем журнале **не было** — если ищете причину, ищите `Guilty Lockup` и `BIF0 - FAULT`.
 
 Вывод, который стоит запомнить: **на PowerVR чем «умнее» настройки графики, тем ближе зависание, а выигрыша по FPS они не дают**. Эталон — минимальный `GFX.ini`: только `Backend = Vulkan` и счётчик FPS. Всё остальное Dolphin делает по умолчанию.
 
 ## Что понадобится
 
-- Orange Pi 4 Pro (A733, 8 ГБ и больше), Debian 13 (trixie), ядро `6.6.98-sun60iw2`;
+- Orange Pi 4 Pro (A733), Debian 13 (trixie), ядро `6.6.98-sun60iw2`. Проверено на **12 ГБ**; на 8-гиговой плате уменьшите `MURAMASA_MEM_MAX` (по умолчанию 5G — запаса останется мало);
 - экран 1024×600 (проверено на панели `panel_1024x600`, 66,45 Гц), X11-сессия MATE;
 - образ игры: **USA-дамп** `Muramasa - The Demon Blade (USA).iso`, 4,4 ГБ (репаки не проверялись);
 - интернет для `apt`.
@@ -58,7 +61,7 @@ sudo apt update
 sudo apt install -y dolphin-emu dolphin-emu-data libxcb-cursor0 vulkan-tools
 ```
 
-`libxcb-cursor0` обязателен: без него Qt-интерфейс Dolphin не стартует с ошибкой `Could not load the Qt platform plugin "xcb"`.
+`libxcb-cursor0` обязателен: без него Qt-интерфейс Dolphin не стартует. В логе сначала появляется настоящая причина — `xcb: Could not initialize xcb-cursor`, а уже следом `Could not load the Qt platform plugin "xcb"`.
 
 Проверка, что Vulkan виден и это именно PowerVR:
 
@@ -90,7 +93,7 @@ ShowFPS = True
 
 Всё остальное — значения по умолчанию. Файл лежит в репозитории: `configs/GFX.ini`.
 
-Почему не трогаем остальное. Dolphin пишет в `GFX.ini` **только значения, отличные от дефолтных**. Если в файле лежат только две строки — значит всё остальное уже на дефолтах, и дописывать туда `EFBToTextureEnable`, `FastDepthCalc`, `EnableGPUTextureDecoding` и прочие ключи бессмысленно: это те же самые значения, что и без них.
+Почему не трогаем остальное. Dolphin не переписывает в файл то, что совпадает с дефолтом. В нашем `GFX.ini` лежат только две строки — значит остальные параметры действительно на дефолтах, и дописывать `EFBToTextureEnable`, `FastDepthCalc`, `EnableGPUTextureDecoding` бессмысленно: это те же значения. (Правило не абсолютное: в `Dolphin.ini` у нас есть `SkipIdle = True`, хотя по исходникам это тоже дефолт.)
 
 Что реально пробовали в погоне за FPS:
 
@@ -100,7 +103,7 @@ ShowFPS = True
 | `AudioLatency` (буфер звука) | влияет на звук, не на FPS |
 | Явная запись `EFBToTextureEnable` / `EFBAccessEnable` / `EFBEmulateFormatChanges` / `EnableGPUTextureDecoding` / `FastDepthCalc` / `ShaderCompilationMode` | это **дефолтные значения**; запись в конфиг ничего не меняет |
 | `XFBEnable` | **такого ключа в Dolphin 2503 нет** — строка игнорируется (проверено: `strings dolphin-emu` не содержит его) |
-| `InternalResolution` / `AntiAliasing` | выше нативного — просадка и риск lockup |
+| `InternalResolution` / `AntiAliasing` выше нативного | ожидание: просадка и риск lockup (целенаправленно не мерили) |
 
 Итог эксперимента: FPS не вырос, а в тех же сценах упал до **17,8** и **3,4**, после чего дважды случился `Guilty Lockup`. Какой именно ключ это вызвал — сказать нельзя: меняли несколько параметров сразу, а часть записанных ключей вообще ничего не меняла. Поэтому эталон — не «набор хитрых значений», а **минимальный конфиг**: меньше полей — меньше поводов для сюрпризов.
 
@@ -143,20 +146,25 @@ DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority" \
 
 `-v Vulkan` — бэкенд, `--exec=<ISO>` — сразу игра, без окна списка игр.
 
+Правки конфигов делайте при **закрытом** Dolphin: при выходе он перезаписывает `GFX.ini` и `Dolphin.ini`, и изменения, сделанные «на живом», молча потеряются.
+
 Боевой лаунчер — `scripts/muramasa.sh` (ставится в `~/.local/bin/`). Он делает то, чего не хватало в ручном запуске:
 
 1. **`flock`** — только один экземпляр: два Dolphin одновременно валили GPU;
 2. **проверка зависания** — если поток `pvr_defer_free` в D-состоянии или X не отвечает на `xset q`, игра не стартует;
-3. **штатное закрытие прошлого Dolphin** — `SIGTERM`, затем `xdotool windowclose`; `kill -9` запрещён: убитый посреди кадра эмулятор оставляет GPU-контекст в драйвере, и следующий запуск вешает плату;
-4. **лимит памяти** — `systemd-run --user --scope -p MemoryMax=5G`: при утечке умирает игра, а не рабочий стол;
-5. лог `/tmp/dolphin-muramasa.log`.
+3. **штатное закрытие прошлого Dolphin** — `SIGTERM`, затем `xdotool windowclose`. Если процесс не закрылся, скрипт **отказывается запускать игру** и просит перезагрузить плату — это главная защита, а не «закрывает по-хорошему». `kill -9` запрещён: убитый посреди кадра эмулятор оставляет GPU-контекст в драйвере, и следующий запуск вешает плату;
+4. **проверка зависания** — `pvr_defer_free` в состоянии `D` **или** `xset q` с таймаутом 6 с;
+5. **лимит памяти** — `systemd-run --user --scope -p MemoryMax=5G -p MemorySwapMax=1G`: при утечке умирает игра, а не рабочий стол;
+6. **замок** — `$XDG_RUNTIME_DIR/muramasa.lock` (fallback `/tmp`), чтобы не запустились два экземпляра;
+7. **уведомление** — при отказе вызывается `notify-send`, причина видна на экране, а не «ничего не произошло»;
+8. лог `/tmp/dolphin-muramasa.log`.
 
 ```bash
 install -m 755 scripts/muramasa.sh ~/.local/bin/muramasa.sh
 MURAMASA_ISO="$HOME/Games/wii/...iso" ~/.local/bin/muramasa.sh
 ```
 
-Обходы: `MURAMASA_NO_LIMIT=1`, `MURAMASA_NO_KILL=1`, `MURAMASA_IGNORE_GPU_HANG=1`, `MURAMASA_MEM_MAX=5G`.
+Переменные: `MURAMASA_ISO` (путь к образу, по умолчанию `~/Games/wii/Muramasa - The Demon Blade (USA).iso`), `MURAMASA_MEM_MAX` (лимит памяти, по умолчанию `5G`), обходы — `MURAMASA_NO_LIMIT=1`, `MURAMASA_NO_KILL=1`, `MURAMASA_IGNORE_GPU_HANG=1`.
 
 ## Часть 4. Замеры FPS
 
@@ -206,8 +214,8 @@ MURAMASA_ISO="$HOME/Games/wii/...iso" ~/.local/bin/muramasa.sh
 
 ## Альтернативы
 
-- **Raspberry Pi 5** — заметно быстрее в эмуляции Wii/GameCube, там Muramasa идёт стабильнее;
-- **программный рендер Dolphin** — стабильнее по драйверу, но 10–15 FPS, играть нельзя;
+- **Raspberry Pi 5** — ожидание: заметно быстрее в эмуляции Wii/GameCube (на этой плате не мерили);
+- **программный рендер Dolphin** — ожидание: стабильнее по драйверу, но порядка 10–15 FPS (не мерили);
 - **репаки ISO** — не проверялись; используйте проверенный USA-дамп.
 
 ## Что не проверено
